@@ -10,6 +10,8 @@ import {
 } from 'lucide-react'
 import { expedienteRepository } from '@/repositories/expediente'
 import { ejerciciosRepository } from '@/repositories/ejercicios'
+import { VoiceTextarea } from '@/components/ui/VoiceTextarea'
+import { getErrorMessage } from '@/utils/errorMessages'
 
 /* ── Tipos ── */
 interface EvaluacionPostural {
@@ -583,7 +585,7 @@ function EvaluacionCard({
           <div>
             <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Notas</label>
             {editMode
-              ? <textarea value={form.notas} onChange={(e) => setForm((f) => ({ ...f, notas: e.target.value }))}
+              ? <VoiceTextarea value={form.notas} onChange={(v) => setForm((f) => ({ ...f, notas: v }))}
                   rows={2} className={TEXTAREA_CLS} />
               : <p className="text-sm text-gray-600">{ev.notas || <span className="text-gray-300">Sin notas</span>}</p>
             }
@@ -752,7 +754,7 @@ function NuevaEvaluacionForm({
 
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">Notas</label>
-        <textarea value={form.notas} onChange={(e) => setForm((f) => ({ ...f, notas: e.target.value }))}
+        <VoiceTextarea value={form.notas} onChange={(v) => setForm((f) => ({ ...f, notas: v }))}
           rows={2} placeholder="Observaciones adicionales…"
           className={TEXTAREA_CLS} />
       </div>
@@ -778,8 +780,10 @@ export default function SesionDetallePage() {
   const [sesion, setSesion] = useState<SesionDetalle | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
+  // Snapshot (JSON) de lo último que está en servidor: define si hay cambios pendientes
+  const [savedSnapshot, setSavedSnapshot] = useState('')
 
   const [rutina, setRutina] = useState<RutinaItem[]>([])
   const [loadingRutina, setLoadingRutina] = useState(true)
@@ -801,7 +805,7 @@ export default function SesionDetallePage() {
     expedienteRepository.obtenerSesion(id)
       .then((s) => {
         setSesion(s)
-        setForm({
+        const inicial = {
           motivo_consulta: s.motivo_consulta,
           diagnostico_cie10: s.diagnostico_cie10,
           diagnostico_descripcion: s.diagnostico_descripcion,
@@ -810,13 +814,24 @@ export default function SesionDetallePage() {
           proxima_sesion_recomendada: s.proxima_sesion_recomendada,
           escala_dolor_inicio: s.escala_dolor_inicio,
           escala_dolor_fin: s.escala_dolor_fin,
-        })
+        }
+        setForm(inicial)
+        setSavedSnapshot(JSON.stringify(inicial))
       })
       .catch(() => setSesion(null))
       .finally(() => setLoading(false))
   }, [id])
 
   useEffect(() => { cargar() }, [cargar])
+
+  // Refresca solo las evaluaciones sin mostrar el spinner ni tocar `form`:
+  // así no se desmonta el formulario (cortaría un dictado en curso) ni se
+  // pierde el texto del reporte que aún no se ha guardado.
+  const refrescarEvaluaciones = useCallback(() => {
+    expedienteRepository.obtenerSesion(id)
+      .then((s) => setSesion((prev) => (prev ? { ...prev, evaluaciones: s.evaluaciones } : s)))
+      .catch(() => {})
+  }, [id])
 
   const cargarRutina = useCallback(() => {
     setLoadingRutina(true)
@@ -838,20 +853,82 @@ export default function SesionDetallePage() {
     (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       setForm((f) => ({ ...f, [k]: e.target.value }))
 
-  const guardar = async () => {
+  const setTexto = (k: 'motivo_consulta' | 'tratamiento_realizado' | 'observaciones' | 'proxima_sesion_recomendada') =>
+    (v: string) => setForm((f) => ({ ...f, [k]: v }))
+
+  /* ── Guardado (manual + automático) ──
+   * El guardado nunca desmonta el formulario ni reescribe `form`, así que un
+   * dictado en curso sigue grabando mientras se guarda. */
+  const AUTOSAVE_MS = 2000
+  const formRef = useRef(form)
+  formRef.current = form
+  const savedSnapshotRef = useRef(savedSnapshot)
+  savedSnapshotRef.current = savedSnapshot
+  const inFlightRef = useRef(false)
+  const pendingRef = useRef(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const dirty = !loading && JSON.stringify(form) !== savedSnapshot
+  const motivoVacio = !form.motivo_consulta.trim()
+
+  const guardar = useCallback(async () => {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
+    // Si ya hay un guardado en curso, se repite al terminar con el form más reciente
+    if (inFlightRef.current) { pendingRef.current = true; return }
+
+    const datos = formRef.current
+    const snapshot = JSON.stringify(datos)
+    if (snapshot === savedSnapshotRef.current) return
+    if (!datos.motivo_consulta.trim()) {
+      setSaveError('El motivo de consulta es obligatorio.')
+      return
+    }
+
+    inFlightRef.current = true
     setSaving(true)
-    setSaved(false)
     setSaveError(null)
     try {
-      await expedienteRepository.actualizarSesion(id, form)
-      setSaved(true)
-      setTimeout(() => setSaved(false), 3000)
-    } catch (err: any) {
-      setSaveError(err?.response?.data?.detail ?? 'No se pudo guardar.')
+      await expedienteRepository.actualizarSesion(id, datos)
+      savedSnapshotRef.current = snapshot
+      setSavedSnapshot(snapshot)
+      setLastSavedAt(new Date())
+    } catch (err) {
+      setSaveError(getErrorMessage(err))
     } finally {
+      inFlightRef.current = false
       setSaving(false)
+      if (pendingRef.current) {
+        pendingRef.current = false
+        guardar()
+      }
     }
-  }
+  }, [id])
+
+  // Auto-guardado: 2 s después de la última modificación
+  useEffect(() => {
+    if (!dirty || motivoVacio) return
+    timerRef.current = setTimeout(() => { guardar() }, AUTOSAVE_MS)
+    return () => { if (timerRef.current) clearTimeout(timerRef.current) }
+  }, [form, dirty, motivoVacio, guardar])
+
+  // Avisar antes de cerrar/recargar la pestaña con cambios sin guardar
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+
+  // Al salir de la página dentro de la app: guardar lo pendiente sin esperar respuesta
+  useEffect(() => {
+    return () => {
+      const datos = formRef.current
+      const snapshot = JSON.stringify(datos)
+      if (savedSnapshotRef.current && snapshot !== savedSnapshotRef.current && datos.motivo_consulta.trim()) {
+        expedienteRepository.actualizarSesion(id, datos).catch(() => {})
+      }
+    }
+  }, [id])
 
   if (loading) return (
     <div className="flex items-center justify-center h-full">
@@ -903,19 +980,29 @@ export default function SesionDetallePage() {
 
           {/* Guardar */}
           <div className="flex items-center gap-3">
-            {saved && (
-              <span className="flex items-center gap-1.5 text-sm text-emerald-600 font-medium">
-                <CheckCircle2 className="w-4 h-4" />Guardado
+            {saving ? (
+              <span className="flex items-center gap-1.5 text-sm text-gray-500">
+                <Loader2 className="w-4 h-4 animate-spin" />Guardando…
               </span>
-            )}
-            {saveError && (
+            ) : saveError ? (
               <span className="flex items-center gap-1.5 text-sm text-red-600">
                 <AlertCircle className="w-4 h-4" />{saveError}
               </span>
-            )}
+            ) : dirty && motivoVacio ? (
+              <span className="flex items-center gap-1.5 text-sm text-amber-600">
+                <AlertCircle className="w-4 h-4" />Completa el motivo de consulta para guardar
+              </span>
+            ) : dirty ? (
+              <span className="text-sm text-gray-400">Cambios sin guardar</span>
+            ) : lastSavedAt ? (
+              <span className="flex items-center gap-1.5 text-sm text-emerald-600 font-medium">
+                <CheckCircle2 className="w-4 h-4" />
+                Guardado {lastSavedAt.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            ) : null}
             <button
-              onClick={guardar}
-              disabled={saving}
+              onClick={() => { guardar() }}
+              disabled={saving || !dirty}
               className="flex items-center gap-2 bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-70"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
@@ -936,7 +1023,7 @@ export default function SesionDetallePage() {
             </h2>
 
             <Campo label="Motivo de consulta *">
-              <textarea value={form.motivo_consulta} onChange={set('motivo_consulta')}
+              <VoiceTextarea value={form.motivo_consulta} onChange={setTexto('motivo_consulta')}
                 rows={3} placeholder="Describe el motivo principal de la consulta..."
                 className={TEXTAREA_CLS} />
             </Campo>
@@ -995,19 +1082,19 @@ export default function SesionDetallePage() {
             </h2>
 
             <Campo label="Tratamiento realizado">
-              <textarea value={form.tratamiento_realizado} onChange={set('tratamiento_realizado')}
+              <VoiceTextarea value={form.tratamiento_realizado} onChange={setTexto('tratamiento_realizado')}
                 rows={4} placeholder="Describe las técnicas y procedimientos aplicados..."
                 className={TEXTAREA_CLS} />
             </Campo>
 
             <Campo label="Observaciones">
-              <textarea value={form.observaciones} onChange={set('observaciones')}
+              <VoiceTextarea value={form.observaciones} onChange={setTexto('observaciones')}
                 rows={3} placeholder="Respuesta del paciente, incidencias, notas clínicas..."
                 className={TEXTAREA_CLS} />
             </Campo>
 
             <Campo label="Recomendación para próxima sesión">
-              <textarea value={form.proxima_sesion_recomendada} onChange={set('proxima_sesion_recomendada')}
+              <VoiceTextarea value={form.proxima_sesion_recomendada} onChange={setTexto('proxima_sesion_recomendada')}
                 rows={2} placeholder="Continuación del tratamiento, ajustes, ejercicios asignados..."
                 className={TEXTAREA_CLS} />
             </Campo>
@@ -1029,13 +1116,13 @@ export default function SesionDetallePage() {
                   key={ev.id}
                   ev={ev}
                   sesionId={sesion.id}
-                  onDeleted={cargar}
-                  onUpdated={cargar}
+                  onDeleted={refrescarEvaluaciones}
+                  onUpdated={refrescarEvaluaciones}
                 />
               ))}
             </div>
 
-            <NuevaEvaluacionForm sesionId={sesion.id} onCreada={cargar} />
+            <NuevaEvaluacionForm sesionId={sesion.id} onCreada={refrescarEvaluaciones} />
           </section>
 
           {/* ── Sección 5: Rutina de ejercicios ── */}

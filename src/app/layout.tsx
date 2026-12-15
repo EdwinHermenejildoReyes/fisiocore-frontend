@@ -1,4 +1,4 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import { Inter } from 'next/font/google'
 import './globals.css'
 import Providers from './providers'
@@ -9,6 +9,9 @@ export const metadata: Metadata = {
   title: 'FisioCore — Gestión de Fisioterapia',
   description: 'Software de gestión para clínicas de fisioterapia en Ecuador',
   manifest: '/manifest.json',
+}
+
+export const viewport: Viewport = {
   themeColor: '#0ea5e9',
 }
 
