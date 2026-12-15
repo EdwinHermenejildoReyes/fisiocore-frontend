@@ -7,6 +7,7 @@ import {
   Calendar, User, Activity, AlertCircle, RefreshCw,
 } from 'lucide-react'
 import { expedienteRepository } from '@/repositories/expediente'
+import { VoiceTextarea } from '@/components/ui/VoiceTextarea'
 
 /* ── Tipos ── */
 interface SesionRow {
@@ -181,9 +182,9 @@ function NuevaSesionModal({
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Motivo de consulta <span className="text-red-400">*</span>
             </label>
-            <textarea
+            <VoiceTextarea
               value={motivoConsulta}
-              onChange={(e) => setMotivoConsulta(e.target.value)}
+              onChange={setMotivoConsulta}
               rows={3}
               placeholder="Describe el motivo principal de la consulta…"
               className="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent resize-none"

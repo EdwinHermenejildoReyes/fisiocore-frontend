@@ -84,21 +84,19 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const today = new Date().toISOString().split('T')[0]
     Promise.all([
-      api.get(`/agenda/citas/?fecha=${today}&page_size=1`).catch(() => ({ data: { count: 0 } })),
+      api.get('/agenda/citas/resumen/').catch(() => ({ data: { total: 0, pendientes: 0 } })),
       api.get('/pacientes/?page_size=1').catch(() => ({ data: { count: 0 } })),
-      api.get(`/agenda/citas/?estado=pendiente&fecha=${today}&page_size=1`).catch(() => ({ data: { count: 0 } })),
-      api.get('/pagos/resumen-mes/').catch(() => ({ data: { total: 0 } })),
-      api.get(`/agenda/citas/?fecha=${today}&ordering=fecha_hora&page_size=50`).catch(() => ({ data: { results: [] } })),
-    ]).then(([citasRes, pacientesRes, pendientesRes, ingresosRes, listaRes]) => {
+      api.get('/cobros/pagos/resumen/').catch(() => ({ data: { total_mes: 0 } })),
+      api.get('/agenda/citas/hoy/').catch(() => ({ data: [] })),
+    ]).then(([resumenRes, pacientesRes, ingresosRes, listaRes]) => {
       setStats({
-        citas_hoy:        citasRes.data.count      ?? 0,
-        pacientes_activos: pacientesRes.data.count  ?? 0,
-        pendientes:        pendientesRes.data.count ?? 0,
-        ingresos_mes:      ingresosRes.data.total   ?? 0,
+        citas_hoy:         resumenRes.data.total     ?? 0,
+        pacientes_activos: pacientesRes.data.count   ?? 0,
+        pendientes:        resumenRes.data.pendientes ?? 0,
+        ingresos_mes:      ingresosRes.data.total_mes ?? 0,
       })
-      setCitasHoy(listaRes.data.results ?? [])
+      setCitasHoy(Array.isArray(listaRes.data) ? listaRes.data : [])
     }).finally(() => setLoading(false))
   }, [])
 
